@@ -1,0 +1,1517 @@
+openapi: "3.0.3"
+
+info:
+  title: EarWax CRM Mobile API
+  version: "1"
+  description: |
+    JWT-authenticated REST API for the React Native mobile app.
+    All protected routes require `Authorization: Bearer <access_token>`.
+
+    **URL mapping:** All endpoints share one PHP entry point. The semantic paths
+    in this spec (e.g. `/auth/login`) map to the `?action=` query parameter on
+    the real server URL. Always append `&v=1` (optional for v1, required for
+    future versions).
+
+    **Example:** `POST https://yourcrm.com/crm/backend/mobile_api.php?action=login&v=1`
+
+    **Error codes** returned in `error_code` on every failure response:
+
+    | Code | Meaning |
+    |------|---------|
+    | `ERR_AUTH` | Invalid or expired token / wrong credentials |
+    | `ERR_FORBIDDEN` | Authenticated but role is insufficient |
+    | `ERR_NOT_FOUND` | Resource does not exist |
+    | `ERR_VALIDATION` | Missing or invalid input field |
+    | `ERR_CONFLICT` | Uniqueness constraint violated |
+    | `ERR_METHOD` | Wrong HTTP method for this action |
+    | `ERR_VERSION` | Unsupported API version |
+    | `ERR_RATE_LIMIT` | Too many requests (100 / 60 s per IP) |
+    | `ERR_DB` | Database error |
+    | `ERR_SERVER` | Unexpected server error |
+
+servers:
+  - url: https://yourcrm.com/crm/backend/mobile_api.php
+    description: "Production — every path maps to ?action=<action>&v=1"
+
+security:
+  - bearerAuth: []
+
+tags:
+  - { name: Auth,          description: Authentication and token management }
+  - { name: Leads,         description: Lead CRUD }
+  - { name: Appointments,  description: Appointment CRUD }
+  - { name: Courses,       description: Course catalogue (read-only) }
+  - { name: Users,         description: CRM user management (admin only) }
+  - { name: Stats,         description: Dashboard and analytics }
+  - { name: Search,        description: Cross-entity search }
+  - { name: Notifications, description: Push notification device registration }
+  - { name: Invoice,       description: PDF invoice generation }
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Reusable components
+# ═══════════════════════════════════════════════════════════════════════════════
+
+components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  # ── Reusable parameters ────────────────────────────────────────────────────
+
+  parameters:
+
+    ApiVersion:
+      name: v
+      in: query
+      description: "API version (only 1 is supported)"
+      schema: { type: integer, enum: [1], default: 1 }
+
+    PageParam:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+
+    IdQuery:
+      name: id
+      in: query
+      required: true
+      schema: { type: integer }
+
+  # ── Schemas ────────────────────────────────────────────────────────────────
+
+  schemas:
+
+    # ── Response envelopes ───────────────────────────────────────────────────
+
+    SuccessEnvelope:
+      type: object
+      properties:
+        success: { type: boolean, example: true }
+        message: { type: string }
+        data:    { type: object }
+
+    ErrorEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+          example: "Lead not found."
+        error_code:
+          type: string
+          enum:
+            - ERR_AUTH
+            - ERR_FORBIDDEN
+            - ERR_NOT_FOUND
+            - ERR_VALIDATION
+            - ERR_CONFLICT
+            - ERR_METHOD
+            - ERR_VERSION
+            - ERR_RATE_LIMIT
+            - ERR_DB
+            - ERR_SERVER
+            - ERR_UNKNOWN
+        data:
+          type: object
+
+    # ── Domain entities ──────────────────────────────────────────────────────
+
+    Lead:
+      type: object
+      properties:
+        id:                     { type: integer, readOnly: true }
+        first_name:             { type: string }
+        last_name:              { type: string }
+        email:                  { type: string, format: email }
+        phone:                  { type: string }
+        gender:                 { type: string }
+        preferred_name:         { type: string }
+        qualification:          { type: string }
+        experience:             { type: string }
+        device_type:            { type: string }
+        source:                 { type: string }
+        status:
+          type: string
+          enum: [new, enrolled, not_interested, planned_later, no_answer, refunded, closed]
+        address_line1:          { type: string }
+        address_line2:          { type: string }
+        city:                   { type: string }
+        county:                 { type: string }
+        postcode:               { type: string }
+        country:                { type: string }
+        shipping_address_line1: { type: string }
+        shipping_address_line2: { type: string }
+        shipping_city:          { type: string }
+        shipping_county:        { type: string }
+        shipping_postcode:      { type: string }
+        shipping_country:       { type: string }
+        shipping_phone:         { type: string }
+        notes:                  { type: string }
+        archived:               { type: integer, enum: [0, 1] }
+        lead_date:              { type: string, format: date }
+        created_at:             { type: string, format: date-time, readOnly: true }
+        updated_at:             { type: string, format: date-time, readOnly: true }
+        appointment_count:
+          type: integer
+          readOnly: true
+          description: "Present on list responses only"
+
+    Appointment:
+      type: object
+      properties:
+        id:                { type: integer, readOnly: true }
+        appointment_ref:   { type: string, readOnly: true, example: "APT-A3B2C1" }
+        lead_id:           { type: integer }
+        course_id:         { type: integer, nullable: true }
+        appointment_date:  { type: string, format: date }
+        appointment_time:  { type: string, example: "09:00" }
+        duration:          { type: string, example: "1 day" }
+        status:
+          type: string
+          enum: [pending, paid, confirmed, attended, cancelled, refunded, no-show]
+        amount_paid:       { type: number, format: float }
+        transaction_fee:   { type: number, format: float }
+        payment_method:    { type: string }
+        payment_ref:       { type: string }
+        payment_date:      { type: string, format: date, nullable: true }
+        training_location: { type: string, nullable: true }
+        training_address:  { type: string, nullable: true }
+        course_type:       { type: string, nullable: true }
+        course_name:
+          type: string
+          readOnly: true
+          description: "Resolved from course_id or woo_product_name"
+        notes:             { type: string }
+        archived:          { type: integer, enum: [0, 1] }
+        status_changed_at: { type: string, format: date-time, readOnly: true, nullable: true }
+        created_at:        { type: string, format: date-time, readOnly: true }
+        updated_at:        { type: string, format: date-time, readOnly: true }
+
+    AppointmentSummary:
+      description: "Lightweight row returned in list and dashboard responses"
+      type: object
+      properties:
+        id:                { type: integer }
+        appointment_ref:   { type: string }
+        appointment_date:  { type: string, format: date }
+        appointment_time:  { type: string }
+        status:            { type: string }
+        amount_paid:       { type: number }
+        payment_method:    { type: string }
+        training_location: { type: string }
+        course_type:       { type: string }
+        duration:          { type: string }
+        course_name:       { type: string }
+        lead_id:           { type: integer }
+        student_name:      { type: string }
+        student_email:     { type: string }
+        student_phone:     { type: string }
+
+    Course:
+      type: object
+      properties:
+        id:           { type: integer }
+        name:         { type: string }
+        location:     { type: string }
+        course_type:  { type: string }
+        price:        { type: number }
+        duration:     { type: string }
+        max_capacity: { type: integer }
+        description:  { type: string }
+
+    User:
+      type: object
+      properties:
+        id:         { type: integer, readOnly: true }
+        username:   { type: string }
+        full_name:  { type: string }
+        email:      { type: string, format: email, nullable: true }
+        role:       { type: string, enum: [admin, staff] }
+        is_active:  { type: boolean }
+        last_login: { type: string, format: date-time, readOnly: true, nullable: true }
+
+    ActivityEntry:
+      type: object
+      properties:
+        action:      { type: string }
+        description: { type: string }
+        created_by:  { type: string }
+        created_at:  { type: string, format: date-time }
+
+    SearchResult:
+      type: object
+      properties:
+        id:               { type: integer }
+        first_name:       { type: string }
+        last_name:        { type: string }
+        email:            { type: string }
+        phone:            { type: string }
+        status:           { type: string }
+        city:             { type: string }
+        created_at:       { type: string, format: date-time }
+        appointment_count:{ type: integer }
+
+    TokenPair:
+      type: object
+      properties:
+        access_token:       { type: string }
+        refresh_token:      { type: string }
+        expires_in:         { type: integer, description: "Access token TTL in seconds (3600)" }
+        refresh_expires_in: { type: integer, description: "Refresh token TTL in seconds (2592000)" }
+
+    # ── Pagination ───────────────────────────────────────────────────────────
+
+    Pagination:
+      type: object
+      properties:
+        total:       { type: integer }
+        page:        { type: integer }
+        per_page:    { type: integer, example: 20 }
+        total_pages: { type: integer }
+
+    PaginatedLeads:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            leads:
+              type: array
+              items: { $ref: '#/components/schemas/Lead' }
+
+    PaginatedAppointments:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          properties:
+            appointments:
+              type: array
+              items: { $ref: '#/components/schemas/AppointmentSummary' }
+
+    # ── Composite response data ──────────────────────────────────────────────
+
+    LeadDetail:
+      type: object
+      properties:
+        lead:
+          $ref: '#/components/schemas/Lead'
+        appointments:
+          type: array
+          items: { $ref: '#/components/schemas/Appointment' }
+        activity:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityEntry' }
+
+    AppointmentDetail:
+      type: object
+      properties:
+        appointment:
+          allOf:
+            - $ref: '#/components/schemas/Appointment'
+            - type: object
+              description: "Includes joined lead fields and course_location"
+              properties:
+                course_location: { type: string }
+                first_name:      { type: string }
+                last_name:       { type: string }
+                email:           { type: string }
+                phone:           { type: string }
+                gender:          { type: string }
+                qualification:   { type: string }
+        activity:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityEntry' }
+
+    DashboardStats:
+      type: object
+      properties:
+        total_leads:           { type: integer }
+        enrolled:              { type: integer }
+        new_today:             { type: integer }
+        upcoming_appointments: { type: integer }
+        today_appointments:    { type: integer }
+        total_revenue:         { type: number, description: "Admin only" }
+        month_revenue:         { type: number, description: "Admin only" }
+
+    DashboardData:
+      type: object
+      properties:
+        stats:
+          $ref: '#/components/schemas/DashboardStats'
+        upcoming:
+          type: array
+          description: "Next 5 upcoming appointments"
+          items: { $ref: '#/components/schemas/AppointmentSummary' }
+        recent_leads:
+          type: array
+          description: "5 most recently created leads"
+          items: { $ref: '#/components/schemas/Lead' }
+
+    RevenueByMonth:
+      type: object
+      properties:
+        month:    { type: string, example: "2026-01" }
+        bookings: { type: integer }
+        revenue:  { type: number }
+
+    StatusCount:
+      type: object
+      properties:
+        status: { type: string }
+        count:  { type: integer }
+
+    SourceCount:
+      type: object
+      properties:
+        source: { type: string }
+        count:  { type: integer }
+
+    StatsData:
+      type: object
+      properties:
+        revenue_by_month:
+          type: array
+          items: { $ref: '#/components/schemas/RevenueByMonth' }
+        lead_breakdown:
+          type: array
+          items: { $ref: '#/components/schemas/StatusCount' }
+        appointment_breakdown:
+          type: array
+          items: { $ref: '#/components/schemas/StatusCount' }
+        top_sources:
+          type: array
+          items: { $ref: '#/components/schemas/SourceCount' }
+        filters:
+          type: object
+          properties:
+            date_from: { type: string, format: date, nullable: true }
+            date_to:   { type: string, format: date, nullable: true }
+
+  # ── Reusable responses ─────────────────────────────────────────────────────
+
+  responses:
+
+    Unauthorised:
+      description: Invalid or expired access token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example: { success: false, message: "Unauthorised — invalid or expired token.", error_code: ERR_AUTH, data: {} }
+
+    Forbidden:
+      description: Authenticated but role is insufficient (admin required)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example: { success: false, message: "Admin access required.", error_code: ERR_FORBIDDEN, data: {} }
+
+    NotFound:
+      description: Resource does not exist
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example: { success: false, message: "Lead not found.", error_code: ERR_NOT_FOUND, data: {} }
+
+    ValidationError:
+      description: Missing or invalid input field
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example: { success: false, message: "email is required.", error_code: ERR_VALIDATION, data: {} }
+
+    Conflict:
+      description: Uniqueness constraint violated (e.g. duplicate username)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+          example: { success: false, message: "Username already exists.", error_code: ERR_CONFLICT, data: {} }
+
+    SimpleOk:
+      description: Action completed successfully
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success: { type: boolean, example: true }
+              message: { type: string }
+              data:    { type: object }
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Paths
+# ═══════════════════════════════════════════════════════════════════════════════
+
+paths:
+
+  # ── Auth ───────────────────────────────────────────────────────────────────
+
+  /auth/login:
+    post:
+      operationId: login
+      summary: Authenticate and receive token pair
+      description: |
+        Returns a 1-hour access token and a 30-day refresh token.
+        **Real URL:** `POST ?action=login`
+      security: []
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [login] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, example: exceladmin }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/TokenPair'
+                      - type: object
+                        properties:
+                          user: { $ref: '#/components/schemas/User' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /auth/refresh:
+    post:
+      operationId: refreshToken
+      summary: Rotate refresh token and issue new access token
+      description: |
+        The old refresh token is invalidated on use (rotation).
+        **Real URL:** `POST ?action=refresh`
+      security: []
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [refresh] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: New token pair issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/TokenPair' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: Invalidate all tokens for this user
+      description: |
+        Increments `token_version`, immediately invalidating all active access tokens
+        on all devices. Pass `push_token` to also remove that device's push registration;
+        omit to remove all push tokens for this user.
+        **Real URL:** `POST ?action=logout`
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [logout] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                push_token:
+                  type: string
+                  description: "If provided, removes only this device token; otherwise removes all."
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /auth/me:
+    get:
+      operationId: getMe
+      summary: Get current user profile
+      description: "**Real URL:** `GET ?action=me`"
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [me] }
+        - $ref: '#/components/parameters/ApiVersion'
+      responses:
+        "200":
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /auth/update-profile:
+    post:
+      operationId: updateProfile
+      summary: Update own profile (patch-style)
+      description: |
+        Only send fields you want to change; omitted fields are left as-is.
+        **Real URL:** `POST ?action=update_profile`
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [update_profile] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                full_name: { type: string }
+                email:     { type: string, format: email }
+                username:  { type: string }
+      responses:
+        "200":
+          description: Profile updated; returns updated user object
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      user: { $ref: '#/components/schemas/User' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "409": { $ref: '#/components/responses/Conflict' }
+
+  /auth/change-password:
+    post:
+      operationId: changePassword
+      summary: Change own password
+      description: |
+        Invalidates all tokens on all devices after a successful change. The user
+        must log in again.
+        **Real URL:** `POST ?action=change_password`
+      tags: [Auth]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [change_password] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password }
+                new_password:     { type: string, format: password, minLength: 8 }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  # ── Leads ──────────────────────────────────────────────────────────────────
+
+  /leads:
+    get:
+      operationId: listLeads
+      summary: Paginated lead list
+      description: "**Real URL:** `GET ?action=leads`"
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [leads] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/PageParam'
+        - name: status
+          in: query
+          schema: { type: string, enum: [new, enrolled, not_interested, planned_later, no_answer, refunded, closed] }
+        - name: search
+          in: query
+          schema: { type: string, description: "Matches first_name, last_name, email, or phone" }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [created_at, lead_date, first_name, status], default: created_at }
+        - name: dir
+          in: query
+          schema: { type: string, enum: [asc, desc], default: desc }
+      responses:
+        "200":
+          description: Paginated lead list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/PaginatedLeads' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /leads/detail:
+    get:
+      operationId: getLead
+      summary: Single lead with appointments and activity log
+      description: "**Real URL:** `GET ?action=lead&id=<id>`"
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/IdQuery'
+      responses:
+        "200":
+          description: Lead detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/LeadDetail' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /leads/create:
+    post:
+      operationId: createLead
+      summary: Create a new lead
+      description: |
+        Triggers a push notification to all admin users.
+        **Real URL:** `POST ?action=lead_create`
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead_create] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [first_name, email]
+              properties:
+                first_name:    { type: string }
+                last_name:     { type: string }
+                email:         { type: string, format: email }
+                phone:         { type: string }
+                gender:        { type: string }
+                qualification: { type: string }
+                address_line1: { type: string }
+                city:          { type: string }
+                postcode:      { type: string }
+                country:       { type: string, default: "United Kingdom" }
+                status:        { type: string, enum: [new, enrolled, not_interested, planned_later, no_answer, refunded, closed], default: new }
+                source:        { type: string, default: "Mobile App" }
+                notes:         { type: string }
+                lead_date:     { type: string, format: date }
+      responses:
+        "201":
+          description: Lead created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      lead_id: { type: integer }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /leads/update:
+    post:
+      operationId: updateLead
+      summary: Update lead fields (patch-style)
+      description: |
+        Only send the fields you want to change. If `status` changes, email/SMS
+        triggers fire automatically.
+        **Real URL:** `POST ?action=lead_update`
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead_update] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:                     { type: integer }
+                first_name:             { type: string }
+                last_name:              { type: string }
+                email:                  { type: string, format: email }
+                phone:                  { type: string }
+                gender:                 { type: string }
+                preferred_name:         { type: string }
+                qualification:          { type: string }
+                experience:             { type: string }
+                device_type:            { type: string }
+                source:                 { type: string }
+                address_line1:          { type: string }
+                address_line2:          { type: string }
+                city:                   { type: string }
+                county:                 { type: string }
+                postcode:               { type: string }
+                country:                { type: string }
+                shipping_address_line1: { type: string }
+                shipping_address_line2: { type: string }
+                shipping_city:          { type: string }
+                shipping_county:        { type: string }
+                shipping_postcode:      { type: string }
+                shipping_country:       { type: string }
+                shipping_phone:         { type: string }
+                notes:                  { type: string }
+                status:
+                  type: string
+                  enum: [new, enrolled, not_interested, planned_later, no_answer, refunded, closed]
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /leads/update-status:
+    post:
+      operationId: updateLeadStatus
+      summary: Update lead status (fires email/SMS triggers)
+      description: "**Real URL:** `POST ?action=lead_update_status`"
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead_update_status] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, status]
+              properties:
+                id:     { type: integer }
+                status: { type: string, enum: [new, enrolled, not_interested, planned_later, no_answer, refunded, closed] }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /leads/add-note:
+    post:
+      operationId: addLeadNote
+      summary: Append a timestamped note to a lead
+      description: |
+        Appends to the plain-text `notes` column and writes an activity log entry.
+        **Real URL:** `POST ?action=lead_add_note`
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead_add_note] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, note]
+              properties:
+                id:   { type: integer }
+                note: { type: string }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /leads/archive:
+    post:
+      operationId: archiveLead
+      summary: Archive or unarchive a lead (admin only)
+      description: |
+        Cascades to all appointments and cancels pending emails when archiving.
+        Send `archive: false` to reverse.
+        **Real URL:** `POST ?action=lead_archive`
+      tags: [Leads]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [lead_archive] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:      { type: integer }
+                archive: { type: boolean, default: true }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  # ── Appointments ───────────────────────────────────────────────────────────
+
+  /appointments:
+    get:
+      operationId: listAppointments
+      summary: Paginated appointment list
+      description: "**Real URL:** `GET ?action=appointments`"
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointments] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/PageParam'
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, paid, confirmed, attended, cancelled, refunded, no-show] }
+        - name: date_from
+          in: query
+          schema: { type: string, format: date }
+        - name: date_to
+          in: query
+          schema: { type: string, format: date }
+        - name: upcoming
+          in: query
+          schema: { type: boolean, description: "Filter to future non-cancelled/refunded appointments" }
+      responses:
+        "200":
+          description: Paginated appointment list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/PaginatedAppointments' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /appointments/detail:
+    get:
+      operationId: getAppointment
+      summary: Single appointment with joined lead fields and activity log
+      description: "**Real URL:** `GET ?action=appointment&id=<id>`"
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointment] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/IdQuery'
+      responses:
+        "200":
+          description: Appointment detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/AppointmentDetail' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /appointments/create:
+    post:
+      operationId: createAppointment
+      summary: Create an appointment
+      description: |
+        If `course_id` is provided, `training_location` and `training_address` default
+        to the course's values. Fires email/SMS triggers for the initial status and
+        sends a push notification to all admin users.
+        **Real URL:** `POST ?action=appointment_create`
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointment_create] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lead_id, appointment_date]
+              properties:
+                lead_id:          { type: integer }
+                course_id:        { type: integer }
+                appointment_date: { type: string, format: date }
+                appointment_time: { type: string, default: "09:00", example: "09:00" }
+                duration:         { type: string, default: "1 day" }
+                amount_paid:      { type: number, default: 0 }
+                transaction_fee:  { type: number, default: 0 }
+                payment_method:   { type: string, default: "Card" }
+                payment_ref:      { type: string }
+                payment_date:     { type: string, format: date }
+                status:           { type: string, enum: [pending, paid, confirmed, attended, cancelled, refunded, no-show], default: pending }
+                notes:            { type: string }
+                training_location:{ type: string }
+                training_address: { type: string }
+      responses:
+        "201":
+          description: Appointment created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      appointment_id:  { type: integer }
+                      appointment_ref: { type: string, example: "APT-A3B2C1" }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /appointments/update:
+    post:
+      operationId: updateAppointment
+      summary: Update appointment fields (patch-style)
+      description: |
+        Only send the fields you want to change. If `status` changes, email/SMS
+        triggers fire and admins receive a push notification.
+        **Real URL:** `POST ?action=appointment_update`
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointment_update] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:               { type: integer }
+                appointment_date: { type: string, format: date }
+                appointment_time: { type: string }
+                duration:         { type: string }
+                training_location:{ type: string }
+                training_address: { type: string }
+                amount_paid:      { type: number }
+                transaction_fee:  { type: number }
+                payment_method:   { type: string }
+                payment_ref:      { type: string }
+                payment_date:     { type: string, format: date }
+                notes:            { type: string }
+                course_id:        { type: integer }
+                status:           { type: string, enum: [pending, paid, confirmed, attended, cancelled, refunded, no-show] }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /appointments/update-status:
+    post:
+      operationId: updateAppointmentStatus
+      summary: Update appointment status (fires triggers + push)
+      description: "**Real URL:** `POST ?action=appointment_update_status`"
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointment_update_status] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, status]
+              properties:
+                id:     { type: integer }
+                status: { type: string, enum: [pending, paid, confirmed, attended, cancelled, refunded, no-show] }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  /appointments/archive:
+    post:
+      operationId: archiveAppointment
+      summary: Archive or unarchive an appointment (admin only)
+      description: |
+        Cancels pending emails when archiving. Send `archive: false` to reverse.
+        **Real URL:** `POST ?action=appointment_archive`
+      tags: [Appointments]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [appointment_archive] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:      { type: integer }
+                archive: { type: boolean, default: true }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  # ── Courses ────────────────────────────────────────────────────────────────
+
+  /courses:
+    get:
+      operationId: listCourses
+      summary: Active course catalogue
+      description: "**Real URL:** `GET ?action=courses`"
+      tags: [Courses]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [courses] }
+        - $ref: '#/components/parameters/ApiVersion'
+      responses:
+        "200":
+          description: Active courses
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      courses: { type: array, items: { $ref: '#/components/schemas/Course' } }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  # ── Search ─────────────────────────────────────────────────────────────────
+
+  /search:
+    get:
+      operationId: search
+      summary: Search leads by name, email, or phone
+      description: |
+        Returns up to 30 matching non-archived leads. Minimum query length is 2 characters.
+        **Real URL:** `GET ?action=search&q=<query>`
+      tags: [Search]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [search] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2 }
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      results: { type: array, items: { $ref: '#/components/schemas/SearchResult' } }
+                      count:   { type: integer }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  # ── Stats & Dashboard ──────────────────────────────────────────────────────
+
+  /stats/dashboard:
+    get:
+      operationId: getDashboard
+      summary: Summary stats, upcoming appointments, and recent leads
+      description: |
+        `total_revenue` and `month_revenue` are included only for admin users.
+        **Real URL:** `GET ?action=dashboard`
+      tags: [Stats]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [dashboard] }
+        - $ref: '#/components/parameters/ApiVersion'
+      responses:
+        "200":
+          description: Dashboard data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/DashboardData' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /stats:
+    get:
+      operationId: getStats
+      summary: Revenue by month and status breakdowns (admin only)
+      description: |
+        Revenue chart defaults to the last 6 months. Use `date_from` / `date_to` to override.
+        **Real URL:** `GET ?action=stats`
+      tags: [Stats]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [stats] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - name: date_from
+          in: query
+          schema: { type: string, format: date }
+          description: "Start of revenue date range (inclusive). Defaults to 6 months ago."
+        - name: date_to
+          in: query
+          schema: { type: string, format: date }
+          description: "End of revenue date range (inclusive)."
+      responses:
+        "200":
+          description: Analytics data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:    { $ref: '#/components/schemas/StatsData' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  # ── Users (admin only) ─────────────────────────────────────────────────────
+
+  /users:
+    get:
+      operationId: listUsers
+      summary: List all CRM users (admin only)
+      description: "**Real URL:** `GET ?action=user_list`"
+      tags: [Users]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [user_list] }
+        - $ref: '#/components/parameters/ApiVersion'
+      responses:
+        "200":
+          description: All CRM users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      users: { type: array, items: { $ref: '#/components/schemas/User' } }
+                      total: { type: integer }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+
+  /users/create:
+    post:
+      operationId: createUser
+      summary: Create a CRM user (admin only)
+      description: "**Real URL:** `POST ?action=user_create`"
+      tags: [Users]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [user_create] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, full_name]
+              properties:
+                username:  { type: string }
+                password:  { type: string, format: password, minLength: 8 }
+                full_name: { type: string }
+                email:     { type: string, format: email }
+                role:      { type: string, enum: [admin, staff], default: staff }
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      user_id: { type: integer }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "409": { $ref: '#/components/responses/Conflict' }
+
+  /users/update:
+    post:
+      operationId: updateUser
+      summary: Update a CRM user (admin only, patch-style)
+      description: "**Real URL:** `POST ?action=user_update`"
+      tags: [Users]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [user_update] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:        { type: integer }
+                full_name: { type: string }
+                email:     { type: string, format: email }
+                username:  { type: string }
+                role:      { type: string, enum: [admin, staff] }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+        "409": { $ref: '#/components/responses/Conflict' }
+
+  /users/deactivate:
+    post:
+      operationId: deactivateUser
+      summary: Deactivate or reactivate a user (admin only)
+      description: |
+        Cannot target your own account. Deactivating immediately revokes all active tokens.
+        Send `active: true` to reactivate.
+        **Real URL:** `POST ?action=user_deactivate`
+      tags: [Users]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [user_deactivate] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:     { type: integer }
+                active: { type: boolean, description: "true to reactivate; omit or false to deactivate" }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "403": { $ref: '#/components/responses/Forbidden' }
+        "404": { $ref: '#/components/responses/NotFound' }
+
+  # ── Push Notifications ─────────────────────────────────────────────────────
+
+  /devices/register:
+    post:
+      operationId: registerDevice
+      summary: Register or refresh a push token for this device
+      description: |
+        Uses INSERT … ON DUPLICATE KEY UPDATE — safe to call on every app launch.
+        Expo push tokens look like `ExponentPushToken[xxxxxxxxxxxxxxxxxxxx]`.
+        **Real URL:** `POST ?action=register_device`
+      tags: [Notifications]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [register_device] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [push_token]
+              properties:
+                push_token:  { type: string, example: "ExponentPushToken[xxxxxxxxxxxxxxxxxxxx]" }
+                platform:    { type: string, enum: [ios, android, web], default: android }
+                device_name: { type: string, example: "Sarah's iPhone 15" }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  /devices/unregister:
+    post:
+      operationId: unregisterDevice
+      summary: Remove a push token (stop notifications on this device)
+      description: |
+        The `logout` endpoint also accepts `push_token` to remove the token in one call.
+        **Real URL:** `POST ?action=unregister_device`
+      tags: [Notifications]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [unregister_device] }
+        - $ref: '#/components/parameters/ApiVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [push_token]
+              properties:
+                push_token: { type: string }
+      responses:
+        "200": { $ref: '#/components/responses/SimpleOk' }
+        "400": { $ref: '#/components/responses/ValidationError' }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+
+  # ── Invoice ────────────────────────────────────────────────────────────────
+
+  /invoice/pdf:
+    get:
+      operationId: downloadInvoicePdf
+      summary: Download appointment invoice as PDF
+      description: |
+        Streams a dompdf-rendered A4 PDF. Response `Content-Type` is `application/pdf`,
+        not JSON. Pass the JWT in the `Authorization` header as usual.
+        **Real URL:** `GET ?action=invoice_pdf&id=<id>`
+      tags: [Invoice]
+      parameters:
+        - name: action
+          in: query
+          required: true
+          schema: { type: string, enum: [invoice_pdf] }
+        - $ref: '#/components/parameters/ApiVersion'
+        - $ref: '#/components/parameters/IdQuery'
+      responses:
+        "200":
+          description: PDF file download
+          headers:
+            Content-Disposition:
+              schema: { type: string, example: 'attachment; filename="invoice-APT-A3B2C1.pdf"' }
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        "401": { $ref: '#/components/responses/Unauthorised' }
+        "404": { $ref: '#/components/responses/NotFound' }

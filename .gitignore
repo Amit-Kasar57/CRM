@@ -1,0 +1,31 @@
+# Git ignore file for CRM project
+
+# Sensitive config files
+crm-dev/backend/config.php
+crm/config.php
+.crm_api_config.php
+email_config.php
+**/config.php
+!**/config.sample.php
+!crm-dev/config.php
+
+# Logs
+crm-dev/backend/logs/
+*.log
+
+# AI/Assistant directories
+.gemini/
+.claude/
+.cursor/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Node dependencies (if any)
+node_modules/
+package-lock.json
+
+# Build directories
+dist/
+build/
